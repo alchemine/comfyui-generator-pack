@@ -925,7 +925,8 @@ class TagsGenerator(BasePrompt):
     for a milder rating also shrinks the pool. It defaults to the
     vocabulary floor, i.e. no filtering: three other mechanisms already
     hold rare tags back -- a candidate needs positive attraction from
-    the prompt, log P(tag) penalises rare tags heavily, and the stored
+    the prompt (expressions and framing aside, which fit any scene),
+    log P(tag) penalises rare tags heavily, and the stored
     lift is smoothed so a pair seen once cannot look like a strong
     association. Raise it if a particular prompt keeps surfacing tags
     too obscure for your model to have learned.
@@ -1058,9 +1059,10 @@ class TagsGenerator(BasePrompt):
         "Extends a prompt with tags that go with it, drawn from Danbooru "
         "co-occurrence statistics.\n\n"
         "The sampler picks one tag at a time. A tag is a candidate only if "
-        "something in the prompt pulls it, it scores by how much rarer than "
-        "chance that pull is, and tags the corpus shows the prompt avoiding "
-        "are removed outright.\n\n"
+        "something in the prompt pulls it -- expressions and framing need "
+        "no pull, since a face or an angle fits any scene -- it scores by "
+        "how much rarer than chance that pull is, and tags the corpus shows "
+        "the prompt avoiding are removed outright.\n\n"
         "Start with n and the eight category shares; the rest are for when "
         "the output is wrong in a specific way. Hover any widget for what "
         "it does."
