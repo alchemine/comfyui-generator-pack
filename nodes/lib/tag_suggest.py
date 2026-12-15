@@ -2,9 +2,10 @@
 
 The other direction of the same statistic TagVeto uses: lift far below 1
 means two tags avoid each other, lift far above 1 means they attract.
-suggest_v1.0.npz (20,811 tags over 9.23M 2026 posts) stores both ends --
-each tag's strongest attraction neighbours per rating tier, and one
-shared table of its strongest repulsions. Repulsion matters because an
+the statistics file (20,811 tags over 9.23M 2026 posts, see
+artifact.STATS) stores both ends -- each tag's strongest attraction
+neighbours per rating tier, and one shared table of its strongest
+repulsions. Repulsion matters because an
 unstored pair reads as neutral: without it the sampler can only ever be
 pulled toward a tag, never pushed away from an awkward one.
 
@@ -62,7 +63,6 @@ DEFAULT_REPETITION_PENALTY = 2.0
 # auto-length EOS: stop when no candidate is at least this much more
 # likely than chance given the context (combined lift >= 2)
 _EOS_LOG_LIFT = 0.6931471805599453  # ln(2)
-_FALLBACK_TARGET_LEN = 31  # solo-post median, if len_hist absent
 
 # rating is a ceiling, so the milder tiers below it keep dominating the
 # pool by sheer count. Tags labelled at exactly the requested level get
@@ -210,15 +210,6 @@ _IMPLIED_FEMALE = (
 )
 _GIRL_COUNT_RE = re.compile(r"^\d+\+?girls?$|^multiple_girls$")
 
-_SUGGEST_PATH = artifact.resource("suggest_v1.1.npz")
-# not committed (106MB); fetched from the data release on first use.
-# v1.1 keeps 384 attraction neighbours instead of 256, at least 24 of
-# them per category: a plain top-K row goes to whichever axis the tag
-# pulls hardest, and since a tag has to appear in some context tag's row
-# to be sampled at all, the axes it starves become unreachable.
-_SUGGEST_URL = artifact.url_for("data-v1.0.0", "suggest_v1.1.npz")
-_SUGGEST_SHA256 = "90248ad9142e28b76d008071cbebfa92c7162c1ab75002b7011423266d69248f"
-
 
 logger = get_logger()
 
@@ -226,47 +217,32 @@ logger = get_logger()
 class TagSuggest:
     """Suggest companion tags from the attraction-neighbor table."""
 
-    def __init__(self, path=_SUGGEST_PATH):
+    def __init__(self):
         import numpy as np
 
         self._np = np
-        if path == _SUGGEST_PATH:
-            artifact.ensure(path, _SUGGEST_URL, _SUGGEST_SHA256, "TagSuggest", "106MB")
-        data = np.load(path)
+        data = artifact.stats("TagSuggest")
         self.vocab = [str(t) for t in data["tags"]]
+        # what a pick is written as: the name of 2025-01-01, the date the
+        # image models' data stops, for the tags Danbooru renamed after it
+        self.output_names = [str(t) for t in data["output_names"]]
         # same alias folding as TagVeto: old and new spellings share a row
         self.index = tag_alias.expand_index({t: i for i, t in enumerate(self.vocab)})
         # per-rating-tier tables; tiers are cumulative (g < s < q < e).
-        # legacy single-table artifacts load as tier "e" only.
-        self._tiers = {}
-        # repulsion is one table over every post, shared by all tiers;
-        # pre-v2 artifacts have none
-        neg_ids = data.get("neg_ids", None)
-        neg_lift = data["neg_lift"].astype(np.float32) if "neg_lift" in data else None
-        for r in ("g", "s", "q", "e"):
-            if f"nbr_ids_{r}" in data:
-                self._tiers[r] = {
-                    "counts": data[f"counts_{r}"],
-                    "ids": data[f"nbr_ids_{r}"],
-                    "lift": data[f"nbr_lift_{r}"].astype(np.float32),
-                    "len_hist": data[f"len_hist_{r}"].astype(np.float64),
-                    "posts": (
-                        float(data[f"posts_{r}"]) if f"posts_{r}" in data else 0.0
-                    ),
-                    "neg_ids": neg_ids,
-                    "neg_lift": neg_lift,
-                }
-        if not self._tiers:
-            self._tiers["e"] = {
-                "counts": data["counts"],
-                "ids": data["nbr_ids"],
-                "lift": data["nbr_lift"].astype(np.float32),
-                "len_hist": (
-                    data["len_hist"].astype(np.float64) if "len_hist" in data else None
-                ),
-                "neg_ids": None,
-                "neg_lift": None,
+        # Repulsion is one table over every post, shared by all tiers.
+        neg_ids, neg_lift = data["neg_ids"], data["neg_lift"].astype(np.float32)
+        self._tiers = {
+            r: {
+                "counts": data[f"counts_{r}"],
+                "ids": data[f"nbr_ids_{r}"],
+                "lift": data[f"nbr_lift_{r}"].astype(np.float32),
+                "len_hist": data[f"len_hist_{r}"].astype(np.float64),
+                "posts": float(data[f"posts_{r}"]),
+                "neg_ids": neg_ids,
+                "neg_lift": neg_lift,
             }
+            for r in ("g", "s", "q", "e")
+        }
         self._labels = None  # lazy (category, rating) arrays
         self._franchise = None  # lazy copyright-signature mask
         self._blacklist = None  # (pattern, mask) of the last regex
@@ -429,8 +405,6 @@ class TagSuggest:
             row_lift = tier["lift"][i]
             real = row_lift > 0  # drop padding
             attract[tier["ids"][i][real]] += np.log(row_lift[real])
-            if tier["neg_ids"] is None:
-                continue
             neg_ids = tier["neg_ids"][i]
             real = neg_ids >= 0  # -1 is padding
             repel[neg_ids[real]] += np.log(
@@ -800,8 +774,6 @@ class TagSuggest:
 
     def _draw_length(self, rng, tier):
         """Target total tag count, drawn from the tier's distribution."""
-        if tier["len_hist"] is None:
-            return _FALLBACK_TARGET_LEN
         p = tier["len_hist"] / tier["len_hist"].sum()
         return int(rng.choice(len(p), p=p))
 
@@ -880,5 +852,6 @@ def suggest_tags(
         repetition_penalty=repetition_penalty,
         filter_copyright=filter_copyright,
     )
+    tags = [engine.output_names[engine.index[t]] for t in tags]
     # keep emoticon tags (^_^, o_o) intact: only wordlike tags get spaces
     return [t.replace("_", " ") if re.search(r"[a-z]", t) else t for t in tags]

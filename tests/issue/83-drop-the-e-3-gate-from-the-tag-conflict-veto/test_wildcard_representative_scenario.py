@@ -36,8 +36,8 @@ HETERO = "1girl, 1boy, hetero, affectionate, deep skin, leaning on person"
         (HETERO + ", husband and wife", 16),  # 4.2.0: 14
         (
             HETERO + ", age difference, mature female, shota, motherly, mother and son",
-            15,
-        ),  # 4.2.0: 12
+            14,
+        ),  # 4.2.0: 12; 15 on the 2024 veto statistics
         ("1girl, office lady, desk", 30),  # 4.2.0: 26
         ("1girl, solo, crying, rain", 17),  # 4.2.0: 13
     ],
