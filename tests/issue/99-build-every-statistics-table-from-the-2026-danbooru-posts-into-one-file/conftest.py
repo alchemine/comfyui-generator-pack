@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 PACK_DIR = Path(__file__).resolve().parents[3]
-STATS = PACK_DIR / "resources" / "danbooru2026_v1.npz"
+STATS = PACK_DIR / "resources" / "danbooru2026_v2.npz"
 
 # Tag names the generator added to prompts of the user's workflow although Danbooru renamed
 # them after 2025-01-01, with the name of that date (cutoff_name in the 2026 tag CSV): found in the prompts embedded in

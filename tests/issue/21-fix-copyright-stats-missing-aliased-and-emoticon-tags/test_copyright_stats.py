@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 PACK_DIR = Path(__file__).resolve().parents[3]
-DATA = PACK_DIR / "resources" / "danbooru2026_v1.npz"
+DATA = PACK_DIR / "resources" / "danbooru2026_v2.npz"
 
 
 @pytest.fixture(scope="module")

@@ -45,24 +45,7 @@ def test_no_name_renamed_after_the_cutoff(generate, renamed, text):
     assert found == []
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        # Before this change "sisters" (seed 9) went the same way. The sampler
-        # assumes a girl when the prompt names nobody, so drawing 1boy turns
-        # its references crowded and later picks are judged on all posts; the
-        # filter never sees that girl and judges them on solo posts.
-        pytest.param(
-            t,
-            marks=pytest.mark.xfail(
-                strict=True, reason="implied girl unseen by the filter"
-            ),
-        )
-        if t == "dutch angle, curtains, ocean, day"
-        else t
-        for t in PROMPTS
-    ],
-)
+@pytest.mark.parametrize("text", PROMPTS)
 def test_conflict_filter_removes_nothing(pack, generate, text):
     node = pack.NODE_CLASS_MAPPINGS["TagsConflictFilter"]
     removed = []

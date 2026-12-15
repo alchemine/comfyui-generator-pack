@@ -16,8 +16,10 @@
     1girl, solo, azusa (blue archive), white hair, halo, school uniform, looking at viewer, smile
     1girl, solo, office lady, desk, pencil skirt, glasses, sitting
     ...
-3. 비교: 두 번째 실행의 쌍 테이블 조회 수가 첫 실행의 절반 이하이고, 같은 seed의 결과는 캐시 전후가 같다.
+3. 비교: 두 번째 실행은 프롬프트 태그의 마스크를 다시 만들지 않고(새로 뽑힌 태그만), 같은 seed의 결과는 캐시 전후가 같다.
 """
+
+import sys
 
 import pytest
 
@@ -25,12 +27,14 @@ from .conftest import PROMPTS
 
 
 @pytest.mark.parametrize("text", PROMPTS)
-def test_second_run_reuses_the_prompt_masks(generate, lift_calls, text):
+def test_second_run_reuses_the_prompt_masks(veto, generate, mask_refs, text):
+    normalize = sys.modules[type(veto).__module__].normalize
+    prompt = {normalize(t) for t in text.split(",")}
     generate(text, seed=1)
-    first = len(lift_calls)
+    first = len(mask_refs)
     generate(text, seed=2)
-    second = len(lift_calls) - first
-    assert second <= first / 2, (first, second)
+    assert prompt & set(mask_refs[:first])
+    assert not prompt & set(mask_refs[first:])
 
 
 @pytest.mark.parametrize("text", PROMPTS)

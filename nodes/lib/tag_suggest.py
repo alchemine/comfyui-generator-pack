@@ -226,6 +226,13 @@ class TagSuggest:
         # what a pick is written as: the name of 2025-01-01, the date the
         # image models' data stops, for the tags Danbooru renamed after it
         self.output_names = [str(t) for t in data["output_names"]]
+        # rows written the same way (a spelling Danbooru later folded into
+        # a tag the vocabulary also has): naming or drawing one rules out
+        # the others, or the output would repeat a tag
+        rows = {}
+        for i, name in enumerate(self.output_names):
+            rows.setdefault(name, []).append(i)
+        self._same_output = {i: r for r in rows.values() if len(r) > 1 for i in r}
         # same alias folding as TagVeto: old and new spellings share a row
         self.index = tag_alias.expand_index({t: i for i, t in enumerate(self.vocab)})
         # per-rating-tier tables; tiers are cumulative (g < s < q < e).
@@ -248,7 +255,7 @@ class TagSuggest:
         self._blacklist = None  # (pattern, mask) of the last regex
         self._slots = None  # lazy (slot ids per tag, count)
         self._solo = None  # lazy (multi-person, male) vetoes
-        self._anchors = None  # lazy cold-start anchor pool
+        self._anchors = {}  # lazy cold-start anchor pool per rating tier
         self._subject = None  # lazy subject-conjunction table
         self._veto_ids = None  # lazy vocab mapped onto TagVeto's
 
@@ -324,16 +331,17 @@ class TagSuggest:
     def anchors(self, tier):
         """(anchor vocab ids, draw probability) for the cold start.
 
-        Anchor strength is a property of the tables, so the pool is
-        built once. Weighted by corpus count, which keeps the draw on
-        scenes anyone would recognise rather than the long tail.
+        Anchor strength is a property of a tier's tables, so the pool is
+        built once per tier. Weighted by corpus count, which keeps the draw
+        on scenes anyone would recognise rather than the long tail.
         """
-        if self._anchors is None:
+        key = id(tier)
+        if key not in self._anchors:
             np = self._np
             source, (cat_of, level_of) = self.labels()
             if source is None or cat_of is None:
-                self._anchors = ((), None)
-                return self._anchors
+                self._anchors[key] = ((), None)
+                return self._anchors[key]
             ranks = [
                 source.names.index(n) for n in _ANCHOR_CATEGORIES if n in source.names
             ]
@@ -347,11 +355,11 @@ class TagSuggest:
                 & np.isin(cat_of, ranks)
             )[0]
             if not len(pool):
-                self._anchors = ((), None)
+                self._anchors[key] = ((), None)
             else:
                 w = tier["counts"][pool].astype(np.float64)
-                self._anchors = (pool, w / w.sum())
-        return self._anchors
+                self._anchors[key] = (pool, w / w.sum())
+        return self._anchors[key]
 
     def _cold_start(self, rng, tier, allowed, cat_of):
         """Seed tags for a prompt that named none: (context, emitted).
@@ -396,20 +404,27 @@ class TagSuggest:
         Attraction and repulsion are kept apart because they answer
         different questions: attraction decides whether a tag is a
         candidate at all, while repulsion only discounts one. Pairs in
-        neither table are neutral (log-lift 0).
+        neither table are neutral (log-lift 0). A pair can sit in both --
+        a category floor keeps lift < 1 neighbours in the attraction row
+        -- and counts once, from the attraction row.
         """
         np = self._np
         attract = np.zeros(len(self.vocab))
         repel = np.zeros(len(self.vocab))
+        in_row = np.zeros(len(self.vocab), dtype=bool)  # np.isin is ~20x slower
         for i in ids:
             row_lift = tier["lift"][i]
             real = row_lift > 0  # drop padding
-            attract[tier["ids"][i][real]] += np.log(row_lift[real])
+            row_ids = tier["ids"][i][real]
+            attract[row_ids] += np.log(row_lift[real])
+            in_row[row_ids] = True
             neg_ids = tier["neg_ids"][i]
             real = neg_ids >= 0  # -1 is padding
+            real[real] = ~in_row[neg_ids[real]]
             repel[neg_ids[real]] += np.log(
                 np.maximum(tier["neg_lift"][i][real], _MIN_REPEL_LIFT)
             )
+            in_row[row_ids] = False
         return attract, repel
 
     def _blacklist_mask(self, pattern):
@@ -546,11 +561,12 @@ class TagSuggest:
         output cannot contradict the inputs or itself.
 
         Each knob is documented once, on the TagsGenerator widget that
-        turns it (nodes/prompt.py); only what the widgets cannot say is
+        turns it (nodes/tags.py); only what the widgets cannot say is
         repeated here:
 
         m <= 0 selects auto length: a target count is drawn from the
-        solo-post length distribution (median 31) and generation also
+        tier's post length distribution (general tags of the vocabulary,
+        median 28-29) and generation also
         stops at the EOS analog -- no candidate at least twice as likely
         as chance, i.e. the data has nothing left to say.
 
@@ -660,11 +676,16 @@ class TagSuggest:
         # together. Both only ever grow.
         # a seeded anchor is already part of the answer, so it takes a
         # slot of m rather than arriving on top of it
-        chosen, refs = list(seeded), [t for t, w in zip(tags, weights) if t and w > 0]
+        # weights belong to the prompt's own tags, which a cold start replaced
+        refs = (
+            list(tags) if seeded else [t for t, w in zip(tags, weights) if t and w > 0]
+        )
+        chosen = list(seeded)
         banned = np.zeros(len(self.vocab), dtype=bool)
         for t in refs:
             if t in self.index:
-                banned[self.index[t]] = True
+                i = self.index[t]
+                banned[self._same_output.get(i, i)] = True
         for j, _ in avoid:  # asked for less, not none --
             banned[j] = True  # but never more
 
@@ -697,6 +718,11 @@ class TagSuggest:
         # references turn crowded (a second character, see tag_solo) the
         # veto switches to all-posts statistics, and what solo posts ruled
         # out is judged again from scratch.
+        # The prompt's own tags are judged strictly and the drawn ones as
+        # drawn (see TagVeto._lifts): a rare tag the user wrote rules out
+        # what never met it, a rare tag the sampler drew only what the data
+        # says avoids it. A cold-start anchor was drawn too.
+        fixed = 0 if seeded else len(refs)
         refs_judged = 0
         veto_ids = self._veto_vocab_ids(veto) if veto else None
         vetoed = np.zeros(len(self.vocab), dtype=bool)
@@ -726,7 +752,11 @@ class TagSuggest:
                 # judged at once rather than only the live candidates
                 while refs_judged < len(refs):
                     vetoed |= veto.conflict_mask(
-                        veto_ids, refs[refs_judged], lift_th, multi
+                        veto_ids,
+                        refs[refs_judged],
+                        lift_th,
+                        multi,
+                        refs_judged >= fixed,
                     )
                     refs_judged += 1
             # candidates: some attraction (or a category that needs
@@ -756,7 +786,7 @@ class TagSuggest:
             tag = self.vocab[j]
             chosen.append(tag)
             refs.append(tag)  # picks must cohere
-            banned[j] = True  # and cannot repeat
+            banned[self._same_output.get(j, j)] = True  # and cannot repeat
             if log_penalty:
                 np.add.at(slot_used, slot_of[j], 1)
                 slot_used[0] = 0

@@ -16,6 +16,12 @@ Judgment rules:
   - veto when lift < lift_th. The default 0.5 vetoes pairs seen together
     under half as often as chance; a pair never seen together has lift 0
     and is vetoed at any threshold.
+  - against a tag the generator drew, a pair never seen together counts
+    only when chance alone would have put it together NEVER_MIN_EXPECTED
+    times or more, in the table judged or across all posts: below that,
+    never seeing it says nothing either way. A tag the user wrote keeps the
+    strict reading, since its rarity is often why it was written
+    ("affectionate" keeps "moaning" out though they would meet 1.3 times).
   - character-count/gender tags are only compared with each other
     (1boy vs large_breasts is avoidance, not substitution).
   - fixed tags are assumed consistent and always kept; surviving
@@ -37,6 +43,9 @@ except ImportError:  # flat import (playground scripts put nodes/lib on sys.path
     import tag_subject
 
 DEFAULT_LIFT_TH = 0.5
+# an unseen pair is evidence of avoidance at alpha 0.05 only when
+# P(unseen) = e^-E < 0.05, i.e. E > ln 20 = 3.0
+NEVER_MIN_EXPECTED = 3.0
 
 
 # --- tag normalization -----------------------------------------------------
@@ -173,7 +182,10 @@ class TagVeto:
         # together", and the pairs with 0 < lift < 1 as a sorted array of
         # i*n+j keys for binary-search lookup (a dict would cost ~10x the
         # memory for 10M pairs); lift is stored in 1/256 steps, read at the
-        # middle. The all-posts table loads on the first crowded prompt.
+        # middle. The all-posts pairs load on the first crowded prompt; its
+        # never bits and tag counts on the first drawn tag, which also asks
+        # them (see _unproven).
+        self._nevers = {}
         self._tables = {False: self._read_lifts("lift_solo")}
         # the subject-conjunction table, mapped onto this vocabulary (the
         # sampler maps its own copy onto its own), loaded on first use
@@ -185,14 +197,24 @@ class TagVeto:
         self._is_subject_row = np.array([is_subject(t) for t in self.vocab], dtype=bool)
 
     def _read_lifts(self, name):
-        """(never bits, pair keys, pair lifts) of one lift table."""
+        """(pair keys, pair lifts) of one lift table."""
         np, d = self._np, self._data
         keys = d[name + "_a"].astype(np.int64) * self._n + d[name + "_b"]
-        return (
-            d[name + "_bits"],
-            keys,
-            (d[name + "_lift"].astype(np.float32) + 0.5) / 256,
-        )
+        return keys, (d[name + "_lift"].astype(np.float32) + 0.5) / 256
+
+    def _never(self, multi):
+        """(never bits, tag counts, posts) of the solo or the all-posts
+        table; counts and posts give a pair's expected count."""
+        if multi not in self._nevers:
+            np, d = self._np, self._data
+            name = "lift_all" if multi else "lift_solo"
+            counts = d["counts_e" if multi else "lift_solo_counts"]
+            self._nevers[multi] = (
+                d[name + "_bits"],
+                counts.astype(np.float64),
+                float(d[name + "_posts"]),
+            )
+        return self._nevers[multi]
 
     def _table(self, multi):
         """The solo table, or (multi) the all-posts one, loaded on first use."""
@@ -202,13 +224,15 @@ class TagVeto:
 
     # --- pair level -------------------------------------------------------
 
-    def pair_lift(self, a, b, multi=False):
+    def pair_lift(self, a, b, multi=False, drawn=False):
         """lift below 1 for a pair, or None when the data says nothing (lift
-        1 or more, or out of vocabulary). None always means "no veto"."""
+        1 or more, or out of vocabulary). None always means "no veto".
+        drawn: b is a tag the generator drew, not one the user wrote."""
         i, j = sorted((self.index.get(a, -1), self.index.get(b, -1)))
         if i < 0 or i == j:
             return None
-        lift = self._lifts(self._np.array([i]), self._np.array([j]), multi)[0]
+        np = self._np
+        lift = self._lifts(np.array([i]), np.array([j]), multi, drawn)[0]
         return None if lift >= 1 else float(lift)
 
     def _bit(self, packed, i, j):
@@ -217,31 +241,64 @@ class TagVeto:
         k = i * (2 * n - i - 1) // 2 + (j - i - 1)
         return (packed[k >> 3] >> (7 - (k & 7))) & 1 == 1
 
-    def _lifts(self, i, j, multi):
-        """Lift for ids i < j (arrays), 1.0 where it is 1 or more."""
+    def _expected(self, i, j, multi):
+        """Expected co-occurrence of ids i, j (arrays) in one table."""
+        counts, posts = self._never(multi)[1:]
+        return counts[i] * counts[j] / posts
+
+    def _unproven(self, i, j, multi):
+        """Never-together pairs among ids i < j (arrays) that say nothing:
+        expected under NEVER_MIN_EXPECTED times in this table and, for the
+        solo table, not never-together across all posts where that was
+        expected either -- fewer solo posts make fewer pairs judgeable, and
+        what never meets in any picture does not meet in a one-person one."""
+        evidence = self._expected(i, j, multi) >= NEVER_MIN_EXPECTED
+        if not multi:
+            evidence |= self._bit(self._never(True)[0], i, j) & (
+                self._expected(i, j, True) >= NEVER_MIN_EXPECTED
+            )
+        return self._bit(self._never(multi)[0], i, j) & ~evidence
+
+    def _lifts(self, i, j, multi, drawn=False):
+        """Lift for ids i < j (arrays), 1.0 where it is 1 or more.
+
+        A never-together pair reads as lift 0, except against a drawn tag
+        where it is unproven (see _unproven): there it reads as 1.
+        """
         np = self._np
-        bits, pair_keys, pair_lift = self._table(multi)
-        never = self._bit(bits, i, j)
+        pair_keys, pair_lift = self._table(multi)
+        never = self._bit(self._never(multi)[0], i, j)
+        if drawn:
+            never &= ~self._unproven(i, j, multi)
         keys = i * self._n + j
         pos = np.minimum(np.searchsorted(pair_keys, keys), len(pair_keys) - 1)
         hit = pair_keys[pos] == keys
         return np.where(never, 0.0, np.where(hit, pair_lift[pos], 1.0))
 
-    def conflict(self, cand, refs, lift_th=DEFAULT_LIFT_TH, multi=False):
+    def conflict(self, cand, refs, lift_th=DEFAULT_LIFT_TH, multi=False, fixed=None):
         """First reference tag that cand contradicts, or None. multi judges
-        on all posts rather than solo ones (see crowded)."""
-        cand_subject = is_subject(cand)  # same for every ref
-        for ref in refs:
-            if ref == cand or is_subject(ref) != cand_subject:
-                continue
-            lift = self.pair_lift(cand, ref, multi)
-            if lift is not None and lift < lift_th:
+        on all posts rather than solo ones (see crowded). The first `fixed`
+        refs are the user's (all of them when None), the rest were drawn.
+
+        Read off the same cached masks as conflict_mask: the filter and
+        the generator's last check ask the prompt's tags every run, and a
+        pair-table lookup per pair cost more than the mask each one reuses.
+        """
+        fixed = len(refs) if fixed is None else fixed
+        cand_id = self.vocab_ids([cand])
+        for k, ref in enumerate(refs):
+            if (
+                ref != cand
+                and self.conflict_mask(cand_id, ref, lift_th, multi, k >= fixed)[0]
+            ):
                 return ref
         return None
 
     _MASK_CACHE = 2048  # 21 KB each: the prompt tags of a session, not a corpus
 
-    def conflict_mask(self, cand_ids, ref, lift_th=DEFAULT_LIFT_TH, multi=False):
+    def conflict_mask(
+        self, cand_ids, ref, lift_th=DEFAULT_LIFT_TH, multi=False, drawn=False
+    ):
         """Which of `cand_ids` contradict one reference tag.
 
         Same verdict as conflict() gives for a single ref, computed over
@@ -262,30 +319,37 @@ class TagVeto:
         """
         np = self._np
         key = (ref, multi, lift_th)
-        mask = self._masks.get(key)
-        if mask is None:
-            mask = self._conflict_mask_all(ref, lift_th, multi)
-            self._masks[key] = mask
+        masks = self._masks.get(key)
+        if masks is None:
+            masks = self._conflict_mask_all(ref, lift_th, multi)
+            self._masks[key] = masks
             if len(self._masks) > self._MASK_CACHE:
                 self._masks.popitem(last=False)
         else:
             self._masks.move_to_end(key)
+        mask = masks[drawn]
         return np.where(cand_ids >= 0, mask[np.maximum(cand_ids, 0)], False)
 
     def _conflict_mask_all(self, ref, lift_th, multi):
-        """conflict_mask over every id of this table's vocabulary."""
+        """(as the user's, as drawn) conflict_mask over every id of this
+        table's vocabulary, from one lookup: a generator's picks come back
+        as the next generator's prompt tags in a chain."""
         np = self._np
         out = np.zeros(self._n, dtype=bool)
         ri = self.index.get(ref)
         if ri is None:
-            return out
+            return out, out
         # who gets judged: not the reference itself, and on the same side
         # of the subject/not-subject line -- the guard conflict() applies
         # one pair at a time
-        j = np.nonzero(self._is_subject_row == is_subject(ref))[0]
+        j = np.nonzero(self._is_subject_row == self._is_subject_row[ri])[0]
         j = j[j != ri]
-        out[j] = self._lifts(np.minimum(j, ri), np.maximum(j, ri), multi) < lift_th
-        return out
+        lo, hi = np.minimum(j, ri), np.maximum(j, ri)
+        lifts = self._lifts(lo, hi, multi)
+        drawn = out.copy()
+        out[j] = lifts < lift_th
+        drawn[j] = np.where(self._unproven(lo, hi, multi), 1.0, lifts) < lift_th
+        return out, drawn
 
     def _subject_banned(self, tag, refs):
         """Whether the subject tags among refs rule tag out together."""
@@ -309,7 +373,7 @@ class TagVeto:
         the solo guard (tag_solo) for a one-person input, what the subject
         tags rule out together (tag_subject), and the pairwise veto.
         Inputs are always kept. A surviving suggestion joins the
-        references, so two mutually contradictory suggestions cannot
+        references as a drawn tag (see _lifts), so two mutually contradictory suggestions cannot
         both pass; suggestion order (the generator's ranking) decides
         which one wins. Once the references are crowded, every later
         suggestion is judged on all posts. Returns a list of Verdict rows.
@@ -319,10 +383,14 @@ class TagVeto:
         for raw, tag in inputs:
             if tag and tag not in seen:
                 seen.add(tag)
-                refs.append(tag)
+                # a weight at or below zero asks for less of the tag, not
+                # for it: the sampler leaves it out of its references too
+                if weight_of(raw) > 0:
+                    refs.append(tag)
                 rows.append(Verdict(raw, tag, True, "input", None, None))
         # read off the inputs alone, as the sampler reads it off the prompt
         alone, female = tag_solo.context(refs)
+        fixed = len(refs)
 
         for raw, tag in suggestions:
             if not tag or tag in seen:
@@ -340,7 +408,7 @@ class TagVeto:
                     Verdict(raw, tag, False, "suggestion", "(subject tags)", None)
                 )
                 continue
-            ref = self.conflict(tag, refs, lift_th, multi)
+            ref = self.conflict(tag, refs, lift_th, multi, fixed)
             if ref is None:
                 refs.append(tag)
                 rows.append(Verdict(raw, tag, True, "suggestion", None, None))
@@ -352,7 +420,7 @@ class TagVeto:
                         False,
                         "suggestion",
                         ref,
-                        self.pair_lift(tag, ref, multi),
+                        self.pair_lift(tag, ref, multi, ref not in refs[:fixed]),
                     )
                 )
         return rows
@@ -371,14 +439,18 @@ def veto_available():
     return bool(load_veto())
 
 
+def veto_verdicts(generated_prompt, fixed_prompt="", lift_th=DEFAULT_LIFT_TH):
+    """TagVeto.judge over two prompts: Verdict rows, the fixed tags first."""
+    return load_veto().judge(_split(fixed_prompt), _split(generated_prompt), lift_th)
+
+
 def filter_by_veto(generated_prompt, fixed_prompt="", lift_th=DEFAULT_LIFT_TH):
     """Drop generated tags that contradict the fixed tags (or earlier
     surviving generated tags). Returns (filtered_prompt, report_table).
     """
-    veto = load_veto()
-    rows = veto.judge(_split(fixed_prompt), _split(generated_prompt), lift_th)
+    rows = veto_verdicts(generated_prompt, fixed_prompt, lift_th)
     kept = [r.raw for r in rows if r.keep]
-    return ", ".join(kept), _format_table(rows, veto, lift_th)
+    return ", ".join(kept), _format_table(rows, load_veto(), lift_th)
 
 
 def _split(prompt):
@@ -404,20 +476,18 @@ def _table_cell(row, veto):
 
 
 def _format_table(rows, veto, lift_th):
-    """One line per suggestion. Every VETOED row is shown; kept rows are
-    sampled to stay under _TABLE_MAX_ROWS."""
+    """One line per suggestion. Every VETOED row is shown; the first kept
+    rows fill what is left of _TABLE_MAX_ROWS. Not a random sample: the
+    global random state belongs to the workflow, and a table that changes
+    between runs of the same prompt reads as a different verdict."""
     cells = [_table_cell(r, veto) for r in rows if r.source == "suggestion"]
     if not cells:
         return ""
 
     if len(cells) > _TABLE_MAX_ROWS:
-        import random
-
         vetoed = [c for c in cells if c[3] == "VETOED"]
         kept = [c for c in cells if c[3] != "VETOED"]
-        cells = vetoed + random.sample(
-            kept, min(max(0, _TABLE_MAX_ROWS - len(vetoed)), len(kept))
-        )
+        cells = vetoed + kept[: max(0, _TABLE_MAX_ROWS - len(vetoed))]
 
     header = ("tag", "vs", "lift", "verdict")
     widths = [
