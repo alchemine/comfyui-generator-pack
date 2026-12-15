@@ -69,9 +69,23 @@ def lift_calls(veto, monkeypatch, forget):
     calls = []
     orig = veto._lifts
 
-    def spy(i, j, multi):
+    def spy(i, j, multi, drawn=False):
         calls.append(len(i))
-        return orig(i, j, multi)
+        return orig(i, j, multi, drawn)
 
     monkeypatch.setattr(veto, "_lifts", spy)
     return calls
+
+
+@pytest.fixture
+def mask_refs(veto, monkeypatch, forget):
+    """The reference tags conflict_mask builds a mask for, from a cold start."""
+    refs = []
+    orig = veto._conflict_mask_all
+
+    def spy(ref, lift_th, multi):
+        refs.append(ref)
+        return orig(ref, lift_th, multi)
+
+    monkeypatch.setattr(veto, "_conflict_mask_all", spy)
+    return refs

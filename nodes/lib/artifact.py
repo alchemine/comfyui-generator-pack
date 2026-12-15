@@ -45,9 +45,9 @@ BUNDLE_SHA256 = "b638011a827bc2cbfd35ab14610852730fededbab028d0d8d06b5736ab4e4b0
 # Every statistics table the nodes read, built in one run from the 2026 Danbooru posts by
 # playground/build_stats.py. An npz is read one array at a time, so each table loads only the
 # arrays it uses.
-STATS = "danbooru2026_v1.npz"
-STATS_TAG = "data-v7.0.0"
-STATS_SHA256 = "fd94511d3a01ed54d864ccacfb378fdbcab976cad37e3fa52aabea9bea63198b"
+STATS = "danbooru2026_v2.npz"
+STATS_TAG = "data-v8.0.0"
+STATS_SHA256 = "55f99d33d4bfc9bf02432e01eab8fc605c147486f89228b23ca01e27775787f2"
 
 
 def stats(label):
