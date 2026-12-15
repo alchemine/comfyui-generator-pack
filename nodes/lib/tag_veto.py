@@ -93,7 +93,8 @@ def normalize(tag):
     previous = None
     while previous != t:
         previous = t
-        t = _WEIGHT_RE.sub("", t).strip()
+        # a weight needs a tag in front of it: ":3" is the emoticon
+        t = _WEIGHT_RE.sub("", t).strip() or t
         if t.startswith("(") and t.endswith(")"):
             t = t[1:-1].strip()
     return re.sub(r"\s+", "_", t.replace("_", " ").strip())
@@ -109,7 +110,7 @@ def weight_of(tag):
     t = tag.strip().lower().replace("\\(", "(").replace("\\)", ")")
     while True:
         m = _WEIGHT_RE.search(t)
-        if m:
+        if m and m.start():
             try:
                 return float(m.group(0).lstrip(":").strip())
             except ValueError:

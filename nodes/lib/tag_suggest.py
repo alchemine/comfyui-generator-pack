@@ -9,10 +9,11 @@ unstored pair reads as neutral: without it the sampler can only ever be
 pulled toward a tag, never pushed away from an awkward one.
 
 score(t | inputs) = log P(t) + sum over inputs of log lift(t, input),
-attraction and repulsion included. Attraction alone decides candidacy,
-so a tag nothing in the prompt calls for stays out; repulsion only
-discounts. Each pick joins the context, must pass the TagVeto gate, and
-may be limited by category quota and rating level.
+attraction and repulsion included. Attraction decides candidacy, so a
+tag nothing in the prompt calls for stays out -- except expressions and
+framing, which do not depend on the scene; repulsion only discounts.
+Each pick joins the context, must pass the TagVeto gate, and may be
+limited by category quota and rating level.
 """
 
 import math
@@ -169,6 +170,16 @@ _ANCHOR_MIN_COUNT = 20000  # common enough to be a familiar scene
 _ANCHOR_MIN_STRENGTH = 3.4  # ~the top quartile of that pool
 _ANCHOR_NEIGHBOURS = 32  # how many neighbours the mean spans
 _ANCHOR_MAX_LEVEL = 1  # sensitive; rating still caps on top
+
+# Categories a tag can be drawn from without anything in the prompt
+# pulling it. A face or a camera angle does not depend on the scene: on
+# the user's settings 60% of the expressions and framing drawn at
+# temperature 3 had a combined lift under 2 anyway. Requiring attraction
+# there only shrank the pool to whatever happened to be a stored
+# neighbour -- 13 of the 142 expressions compatible with "1girl,
+# kitchen, apron", not including smile or blush -- so a varied face took
+# an extreme temperature. The veto still applies to them like any tag.
+_UNANCHORED_CATEGORIES = ("expressions", "framing")
 
 # A prompt that names a scene but nobody in it still has a subject; it
 # just has not said so -- and an empty prompt says even less. Left
@@ -609,6 +620,18 @@ class TagSuggest:
             if source
             else (None, None)
         )
+        unanchored = (
+            np.isin(
+                cat_of,
+                [
+                    source.names.index(n)
+                    for n in _UNANCHORED_CATEGORIES
+                    if n in source.names
+                ],
+            )
+            if cat_of is not None
+            else np.zeros(len(self.vocab), dtype=bool)
+        )
         used = {}
 
         # Nothing to condition on: pick something to be about. Without
@@ -732,8 +755,10 @@ class TagSuggest:
                         veto_ids, refs[refs_judged], lift_th, multi
                     )
                     refs_judged += 1
-            # candidates: some attraction, allowed, not ruled out
-            ok = (log_lift > 0) & eligible & ~banned & ~vetoed
+            # candidates: some attraction (or a category that needs
+            # none), allowed, not ruled out
+            attracted = log_lift > 0
+            ok = (attracted | unanchored) & eligible & ~banned & ~vetoed
             if quota and cat_of is not None:
                 spent = [
                     r for r, (key, cap) in quota.items() if used.get(key, 0) >= cap
@@ -743,7 +768,8 @@ class TagSuggest:
             cand = np.nonzero(ok)[0]
             if not len(cand):
                 break
-            if auto and log_lift[cand].max() < _EOS_LOG_LIFT:
+            # an unanchored tag is not evidence the data has more to say
+            if auto and log_lift[cand[attracted[cand]]].max(initial=0) < _EOS_LOG_LIFT:
                 break  # nothing left to say
             # only the candidates can be picked, so the score and the
             # sampling filters run over them alone rather than over a
