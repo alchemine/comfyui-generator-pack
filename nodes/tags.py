@@ -32,7 +32,12 @@ from .lib.tag_guard import (
 )
 from .lib.tag_category import load_labels
 from .lib.tag_characters import load_characters
-from .lib.tag_veto import filter_by_veto, veto_available, DEFAULT_LIFT_TH
+from .lib.tag_veto import (
+    filter_by_veto,
+    veto_available,
+    veto_verdicts,
+    DEFAULT_LIFT_TH,
+)
 from .lib.tag_search import search, format_table
 from .lib.tag_suggest import (
     suggest_tags,
@@ -1366,7 +1371,7 @@ class TagsGenerator(BasePrompt):
         )[0]
 
     @classmethod
-    def _fill(cls, n, draw, process, base, seen):
+    def _fill(cls, n, draw, process, base, seen, coherent):
         """Draw until `n` tags survive post-processing, or rounds run out.
 
         n is a promise about the finished prompt, not about the draw:
@@ -1386,7 +1391,7 @@ class TagsGenerator(BasePrompt):
                 f"{base.strip().rstrip(',')}, "
                 + ", ".join(_escape_brackets(t) for t in generated)
             )
-            survived = [t for t in _split_tags(processed) if t not in seen]
+            survived = coherent([t for t in _split_tags(processed) if t not in seen])
             if len(survived) > len(kept):
                 kept = survived
             if not wanted or len(kept) >= wanted:
@@ -1509,16 +1514,35 @@ class TagsGenerator(BasePrompt):
                 filter_copyright=filter_copyright,
             )
 
+        def order(tags):
+            return _sort_by_category(
+                tags, CATEGORY_ORDER if order_tags else "", lambda t: (t,)
+            )
+
+        # What TagsConflictFilter would leave of the output, given the
+        # prompt as its fixed tags. The sampler judged each pick against
+        # the picks before it, but the output is written in category order
+        # -- the subject tags first -- so once a pick adds a second person,
+        # the filter judges every tag on all posts where the sampler judged
+        # the earlier picks on solo ones. Judging the written order here
+        # makes the two nodes agree by construction; the shortfall is
+        # redrawn like any other.
+        def coherent(tags):
+            if not tags or not veto_available():
+                return tags
+            written = ", ".join(_escape_brackets(t) for t in order(tags))
+            rows = veto_verdicts(written, fixed_prompt=text, lift_th=lift_threshold)
+            kept = {r.raw for r in rows if r.keep}
+            return [t for t in tags if _escape_brackets(t) in kept]
+
         # the pipeline is applied to the whole prompt, so the kept tags are
         # whatever the combined pass adds on top of the processed input
         base = process(text)
         base_tags = _split_tags(base)
-        kept = cls._fill(n, draw, process, base, set(base_tags))
+        kept = cls._fill(n, draw, process, base, set(base_tags), coherent)
         if not kept:
             return (base, "")
-        kept = _sort_by_category(
-            kept, CATEGORY_ORDER if order_tags else "", lambda t: (t,)
-        )
+        kept = order(kept)
         return (", ".join(base_tags + kept), ", ".join(kept))
 
     @classmethod
