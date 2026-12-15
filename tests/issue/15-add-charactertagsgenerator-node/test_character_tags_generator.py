@@ -1,4 +1,3 @@
-import csv
 import importlib.util
 import sys
 from pathlib import Path
@@ -6,7 +5,6 @@ from pathlib import Path
 import pytest
 
 PACK_DIR = Path(__file__).resolve().parents[3]
-DATA = PACK_DIR / "resources" / "characters_v1.txt"
 
 
 @pytest.fixture(scope="module")
@@ -23,12 +21,14 @@ def pack():
 
 
 @pytest.fixture(scope="module")
-def data():
-    with open(DATA, newline="", encoding="utf-8") as f:
-        return {
-            r[0]: {"posts": int(r[1]), "first_year": int(r[2]), "sex": r[3]}
-            for r in csv.reader(f, delimiter="\t")
-        }
+def data(pack):
+    rows = sys.modules[
+        "comfyui_generator_pack.nodes.lib.tag_characters"
+    ].load_characters()
+    return {
+        r.name: {"posts": r.posts, "first_year": r.first_year, "sex": r.sex}
+        for r in rows
+    }
 
 
 @pytest.fixture(scope="module")

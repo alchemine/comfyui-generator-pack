@@ -23,18 +23,13 @@ buying consistency.
 
 alpha is the runtime knob: significance is stored per
 entry, so tightening the test is a comparison rather than a rebuild.
-Built by playground/tag-conflict-filter/precompute_subject_joint.py.
+Built by playground/build_stats.py.
 """
 
 try:
     from . import artifact
 except ImportError:  # flat import (playground scripts put nodes/lib on sys.path)
     import artifact
-
-_PATH = artifact.resource("subject_joint_v1.npz")
-# not committed; fetched from the data release on first use
-_URL = artifact.url_for("data-v1.0.0", "subject_joint_v1.npz")
-_SHA256 = "7cd0b1c461e81198cb30a5ea46037eb4a949c5a0a5ef6e1383039756b19be71e"
 
 # The build runs at 1e-3. Kept the same here: an entry only survives
 # the build if the conjunction also
@@ -46,15 +41,13 @@ DEFAULT_ALPHA = 1e-3
 class SubjectJoint:
     """Which tags a pair of subject tags rules out between them."""
 
-    def __init__(self, vocab, path=_PATH):
+    def __init__(self, vocab):
         import numpy as np
 
-        if path == _PATH:
-            artifact.ensure(path, _URL, _SHA256, "SubjectJoint", "260KB")
-        data = np.load(path, allow_pickle=False)
+        data = artifact.stats("SubjectJoint")
         self._np = np
-        self.scale = float(data["sig_scale"])
-        subjects = [str(s) for s in data["subjects"]]
+        self.scale = float(data["subject_sig_scale"])
+        subjects = [str(s) for s in data["subject_tags"]]
         table_tags = [str(t) for t in data["tags"]]
 
         where = {t: i for i, t in enumerate(vocab)}
@@ -75,14 +68,14 @@ class SubjectJoint:
             if j is not None:
                 self.subject_ids[j] = s
 
-        pair_a, pair_b = data["pair_a"], data["pair_b"]
+        pair_a, pair_b = data["subject_pair_a"], data["subject_pair_b"]
         self._pair_of = {}
         for k, (a, b) in enumerate(zip(pair_a, pair_b)):
             self._pair_of[(int(a), int(b))] = k
             self._pair_of[(int(b), int(a))] = k
 
-        veto_pair, veto_tag = data["veto_pair"], data["veto_tag"]
-        self._sig = data["veto_sig"]
+        veto_pair, veto_tag = data["subject_veto_pair"], data["subject_veto_tag"]
+        self._sig = data["subject_veto_sig"]
         self._tag = col_of[veto_tag]
         # group by pair once, so a lookup is a slice rather than a scan
         order = np.argsort(veto_pair, kind="stable")

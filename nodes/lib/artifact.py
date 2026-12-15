@@ -33,13 +33,31 @@ def resource(*parts):
 
 
 # Everything that is not a statistics table -- the label tables, the tag
-# dump, the two editable lists -- travels as one archive rather than a
-# file each: one digest to bump, one fetch, and the repository carries no
-# data at all. The big tables stay separate, so a workflow that only
-# groups tags never pulls the 100MB the sampler needs.
-BUNDLE = "resources-v4.tar.gz"
-BUNDLE_TAG = "data-v5.0.0"
-BUNDLE_SHA256 = "9476cb1e662d8e2afc400864fa08af6c222e6f9329078b6f3989b8388353b1aa"
+# dump, the wiki definitions, the two editable lists -- travels as one
+# archive: one digest to bump, one fetch, and the repository carries no
+# data at all. The statistics stay apart, so a workflow that only groups
+# tags never pulls them.
+BUNDLE = "resources-v5.tar.gz"
+BUNDLE_TAG = "data-v7.0.0"
+BUNDLE_SHA256 = "b638011a827bc2cbfd35ab14610852730fededbab028d0d8d06b5736ab4e4b06"
+
+
+# Every statistics table the nodes read, built in one run from the 2026 Danbooru posts by
+# playground/build_stats.py. An npz is read one array at a time, so each table loads only the
+# arrays it uses.
+STATS = "danbooru2026_v1.npz"
+STATS_TAG = "data-v7.0.0"
+STATS_SHA256 = "fd94511d3a01ed54d864ccacfb378fdbcab976cad37e3fa52aabea9bea63198b"
+
+
+def stats(label):
+    """The statistics file, downloading it on first use."""
+    import numpy as np
+
+    path = ensure(
+        resource(STATS), url_for(STATS_TAG, STATS), STATS_SHA256, label, "188MB"
+    )
+    return np.load(path, allow_pickle=False)
 
 
 def bundled(*parts):

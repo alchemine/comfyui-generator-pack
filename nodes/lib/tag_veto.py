@@ -1,12 +1,11 @@
 """TagVeto: drop suggested tags that contradict the reference tags.
 
 Runtime port of experiments/logic-v2.2.0.
-Lift comes from tag_lift_v1.npz (4.8M Danbooru solo posts, 21,378
-general tags); composition tags still use tag_veto.npz. Once the
-reference tags put more than one figure in the picture (2girls, hug,
-yuri, multiple views, ...), lift comes from tag_lift_all_v1.npz (8.1M
-posts, any number of characters) instead: two girls may well have blonde
-and red hair.
+Lift comes from the statistics file (artifact.STATS): the solo posts of
+the 2026 Danbooru dump, over the 20,811 general tags of the sampler.
+Once the reference tags put more than one figure in the picture (2girls,
+hug, yuri, multiple views, ...), lift comes from all 9.23M posts instead:
+two girls may well have blonde and red hair.
 
 Which suggestion is *best* is subjective; which suggestion is
 *impossible* is not. Two frequent tags that almost never share a post
@@ -17,8 +16,6 @@ Judgment rules:
   - veto when lift < lift_th. The default 0.5 vetoes pairs seen together
     under half as often as chance; a pair never seen together has lift 0
     and is vetoed at any threshold.
-  - composition tags (2girls, yuri, ...) the solo corpus lacks are judged
-    on the unfiltered corpus.
   - character-count/gender tags are only compared with each other
     (1boy vs large_breasts is avoidance, not substitution).
   - fixed tags are assumed consistent and always kept; surviving
@@ -40,17 +37,6 @@ except ImportError:  # flat import (playground scripts put nodes/lib on sys.path
     import tag_subject
 
 DEFAULT_LIFT_TH = 0.5
-
-_VETO_PATH = artifact.resource("tag_veto.npz")
-# not committed (13MB); fetched from the data release on first use
-_VETO_URL = artifact.url_for("data-v1.0.0", "tag_veto.npz")
-_VETO_SHA256 = "3fb3603bcadef8e8add34eb742836215e3c98264cbcdec7007b16c2215b4bb37"
-_LIFT_PATH = artifact.resource("tag_lift_v1.npz")
-_LIFT_URL = artifact.url_for("data-v6.0.0", "tag_lift_v1.npz")
-_LIFT_SHA256 = "b2dffb00ed2d5a1eba250825d2bf15ba0f89510c2b1bd3f7fa6ec839baa14756"
-_LIFT_ALL_PATH = artifact.resource("tag_lift_all_v1.npz")
-_LIFT_ALL_URL = artifact.url_for("data-v6.0.0", "tag_lift_all_v1.npz")
-_LIFT_ALL_SHA256 = "1e66e71b1fbb4750e4666ac0697dc10cf12aac0768cd0fe4316d9fd514f51511"
 
 
 # --- tag normalization -----------------------------------------------------
@@ -170,160 +156,76 @@ Verdict = namedtuple("Verdict", "raw tag keep source ref lift")
 
 
 class TagVeto:
-    """Judge suggestions against reference tags using tag_lift_v1.npz and,
-    for composition tags, tag_veto.npz."""
+    """Judge suggestions against reference tags with the lift tables of the
+    statistics file: solo posts, or all posts once the references are crowded."""
 
-    def __init__(
-        self, path=_VETO_PATH, lift_path=_LIFT_PATH, lift_all_path=_LIFT_ALL_PATH
-    ):
+    def __init__(self):
         import numpy as np
 
         self._np = np
-        if path == _VETO_PATH:
-            artifact.ensure(path, _VETO_URL, _VETO_SHA256, "TagVeto", "13MB")
-        if lift_path == _LIFT_PATH:
-            artifact.ensure(lift_path, _LIFT_URL, _LIFT_SHA256, "TagVeto", "40MB")
-        data = np.load(path)
-        lifts = np.load(lift_path)
-
-        self.vocab = [str(t) for t in data["tags"]]
+        self._data = artifact.stats("TagVeto")
+        self.vocab = [str(t) for t in self._data["tags"]]
         self._n = len(self.vocab)
-        # the lift table's tags join the vocabulary after the veto's own,
-        # so the sampler can ask about them too
-        pos = {t: i for i, t in enumerate(self.vocab)}
-        lift_tags = [str(t) for t in lifts["tags"]]
-        for t in lift_tags:
-            if t not in pos:
-                pos[t] = len(self.vocab)
-                self.vocab.append(t)
         # aliases resolve to the same row, so a prompt may spell a tag
         # any way Danbooru ever has; self.vocab stays the real names
-        self.index = tag_alias.expand_index(pos)
-        n_all = len(self.vocab)
-
-        # lift tables, numbered by their own tags (the same list for both
-        # corpora): one bit per pair (i < j, packed upper triangle) for
-        # "never together", and the pairs with 0 < lift < 1 as a sorted array of
+        self.index = tag_alias.expand_index({t: i for i, t in enumerate(self.vocab)})
+        # one bit per pair (i < j, packed upper triangle) for "never
+        # together", and the pairs with 0 < lift < 1 as a sorted array of
         # i*n+j keys for binary-search lookup (a dict would cost ~10x the
-        # memory for 8.4M pairs); lift is stored in 1/256 steps, read at
-        # the middle. The all-posts table loads on the first crowded prompt.
-        self._lift_id = np.full(n_all, -1, dtype=np.int64)
-        self._lift_id[[pos[t] for t in lift_tags]] = np.arange(len(lift_tags))
-        self._n_lift = len(lift_tags)
-        self._lift_all_path = lift_all_path
+        # memory for 10M pairs); lift is stored in 1/256 steps, read at the
+        # middle. The all-posts table loads on the first crowded prompt.
+        self._tables = {False: self._read_lifts("lift_solo")}
         # the subject-conjunction table, mapped onto this vocabulary (the
         # sampler maps its own copy onto its own), loaded on first use
         self._joint = artifact.lazy(lambda: tag_subject.SubjectJoint(self.vocab))
-        self._tables = {False: self._read_lifts(lifts)}
         # conflict masks over the whole vocabulary, (ref, multi, lift_th)
         # -> bool array; the sampler asks the same prompt tags every round,
         # execution and generator
         self._masks = OrderedDict()
-
-        # composition tags: co-occurrence rows over the unfiltered corpus
-        self._starved = {str(t): row for row, t in enumerate(data["starved"])}
-        # the same two facts per vocabulary entry, as arrays, so
-        # conflict_mask can ask them of every candidate at once
-        self._starved_row = np.array(
-            [self._starved.get(t, -1) for t in self.vocab], dtype=np.int64
-        )
         self._is_subject_row = np.array([is_subject(t) for t in self.vocab], dtype=bool)
-        # tags only the lift table knows have no unfiltered counts; 0 marks
-        # them so the unfiltered path leaves their pairs alone
-        extra = n_all - self._n
-        cooc = data["starved_cooc"]
-        self._cooc_all = np.hstack(
-            [cooc, np.zeros((len(cooc), extra), dtype=cooc.dtype)]
-        )
-        self._counts_all = np.append(
-            data["counts_all"].astype(np.float64), np.zeros(extra)
-        )
-        self._n_all = float(data["n_all"])
 
-        # bridge pairs (blue_eyes + red_eyes -> heterochromia): the
-        # overlap is a named situation. Informational only -- gating the
-        # filter on them buys 0.06pp for a second parameter.
-        self.bridges = {
-            frozenset((self.vocab[i], self.vocab[j])): self.vocab[t]
-            for i, j, t in zip(data["bridge_a"], data["bridge_b"], data["bridge_t"])
-        }
-
-    def _read_lifts(self, lifts):
+    def _read_lifts(self, name):
         """(never bits, pair keys, pair lifts) of one lift table."""
-        np = self._np
-        assert len(lifts["tags"]) == self._n_lift
-        keys = lifts["pair_a"].astype(np.int64) * self._n_lift + lifts["pair_b"]
+        np, d = self._np, self._data
+        keys = d[name + "_a"].astype(np.int64) * self._n + d[name + "_b"]
         return (
-            lifts["bits"],
+            d[name + "_bits"],
             keys,
-            (lifts["pair_lift"].astype(np.float32) + 0.5) / 256,
+            (d[name + "_lift"].astype(np.float32) + 0.5) / 256,
         )
 
     def _table(self, multi):
         """The solo table, or (multi) the all-posts one, loaded on first use."""
         if multi not in self._tables:
-            if self._lift_all_path == _LIFT_ALL_PATH:
-                artifact.ensure(
-                    self._lift_all_path,
-                    _LIFT_ALL_URL,
-                    _LIFT_ALL_SHA256,
-                    "TagVeto",
-                    "59MB",
-                )
-            self._tables[multi] = self._read_lifts(self._np.load(self._lift_all_path))
+            self._tables[multi] = self._read_lifts("lift_all")
         return self._tables[multi]
 
     # --- pair level -------------------------------------------------------
 
     def pair_lift(self, a, b, multi=False):
-        """lift for a pair, or None when the data says nothing (lift 1 or
-        more, or out of vocabulary). None always means "no veto". Lift-table
-        lift when both tags have it (solo posts, or all posts when multi);
-        a composition tag the table lacks falls back to the unfiltered
-        corpus."""
-        if a not in self.index or b not in self.index:
-            return None
-        if self._lift_id[self.index[a]] >= 0 and self._lift_id[self.index[b]] >= 0:
-            return self._lift_stored(a, b, multi)
-        if a in self._starved or b in self._starved:
-            return self._lift_unfiltered(a, b)
-        return None
-
-    def _lift_stored(self, a, b, multi):
-        """Lift-table lift below 1, or None (1 or more, or a tag the lift
-        table lacks)."""
-        i, j = sorted((self._lift_id[self.index[a]], self._lift_id[self.index[b]]))
+        """lift below 1 for a pair, or None when the data says nothing (lift
+        1 or more, or out of vocabulary). None always means "no veto"."""
+        i, j = sorted((self.index.get(a, -1), self.index.get(b, -1)))
         if i < 0 or i == j:
             return None
         lift = self._lifts(self._np.array([i]), self._np.array([j]), multi)[0]
         return None if lift >= 1 else float(lift)
 
     def _bit(self, packed, i, j):
-        """Packed upper-triangle bit for lift-table ids i < j (arrays)."""
-        n = self._n_lift
+        """Packed upper-triangle bit for ids i < j (arrays)."""
+        n = self._n
         k = i * (2 * n - i - 1) // 2 + (j - i - 1)
         return (packed[k >> 3] >> (7 - (k & 7))) & 1 == 1
 
     def _lifts(self, i, j, multi):
-        """Lift for lift-table ids i < j (arrays), 1.0 where it is 1 or more."""
+        """Lift for ids i < j (arrays), 1.0 where it is 1 or more."""
         np = self._np
         bits, pair_keys, pair_lift = self._table(multi)
         never = self._bit(bits, i, j)
-        keys = i * self._n_lift + j
+        keys = i * self._n + j
         pos = np.minimum(np.searchsorted(pair_keys, keys), len(pair_keys) - 1)
         hit = pair_keys[pos] == keys
         return np.where(never, 0.0, np.where(hit, pair_lift[pos], 1.0))
-
-    def _lift_unfiltered(self, a, b):
-        """Lift over all posts, for pairs involving a composition tag; None
-        when either tag has no unfiltered count."""
-        if a not in self._starved:
-            a, b = b, a
-        row, j = self._starved[a], self.index[b]
-        expected = self._counts_all[self.index[a]] * self._counts_all[j] / self._n_all
-        if not expected:
-            return None
-        return float(self._cooc_all[row, j]) / expected
 
     def conflict(self, cand, refs, lift_th=DEFAULT_LIFT_TH, multi=False):
         """First reference tag that cand contradicts, or None. multi judges
@@ -373,57 +275,16 @@ class TagVeto:
     def _conflict_mask_all(self, ref, lift_th, multi):
         """conflict_mask over every id of this table's vocabulary."""
         np = self._np
-        cand_ids = np.arange(len(self.vocab))
-        out = np.zeros(len(cand_ids), dtype=bool)
+        out = np.zeros(self._n, dtype=bool)
         ri = self.index.get(ref)
         if ri is None:
             return out
-
-        # who gets judged: in the vocabulary, not the reference itself, and
-        # on the same side of the subject/not-subject line -- the guard
-        # conflict() applies one pair at a time
-        judged = (
-            (cand_ids >= 0)
-            & (cand_ids != ri)
-            & (self._is_subject_row[np.maximum(cand_ids, 0)] == is_subject(ref))
-        )
-        idx = np.nonzero(judged)[0]
-        if not len(idx):
-            return out
-        j = cand_ids[idx]
-
-        # Two sources, as in pair_lift: the solo-corpus lift when both tags
-        # have it, else the unfiltered corpus for a composition ("starved")
-        # tag the solo corpus lacks.
-        lift = np.ones(len(idx), dtype=np.float64)  # 1.0 = no veto
-        starved_ref = self._starved.get(ref)
-        starved_j = self._starved_row[j]
-        lj, lr = self._lift_id[j], self._lift_id[ri]
-        solo = (lj >= 0) & (lr >= 0) & (lj != lr)
-        unfiltered = ~solo & (
-            np.ones(len(idx), dtype=bool) if starved_ref is not None else starved_j >= 0
-        )
-
-        sel = np.nonzero(unfiltered)[0]
-        if len(sel):
-            # whichever side owns a row supplies it; when both do, the
-            # scalar path prefers the candidate's, so match that
-            own = starved_j[sel] >= 0
-            row = np.where(own, starved_j[sel], starved_ref or 0)
-            owner = np.where(own, j[sel], ri)
-            other = np.where(own, ri, j[sel])
-            observed = self._cooc_all[row, other].astype(np.float64)
-            expected = self._counts_all[owner] * self._counts_all[other] / self._n_all
-            with np.errstate(divide="ignore", invalid="ignore"):
-                # no count, no verdict
-                lift[sel] = np.where(expected == 0, 1.0, observed / expected)
-
-        rest = np.nonzero(solo)[0]
-        if len(rest):
-            a, b = np.minimum(lj[rest], lr), np.maximum(lj[rest], lr)
-            lift[rest] = self._lifts(a, b, multi)
-
-        out[idx] = lift < lift_th
+        # who gets judged: not the reference itself, and on the same side
+        # of the subject/not-subject line -- the guard conflict() applies
+        # one pair at a time
+        j = np.nonzero(self._is_subject_row == is_subject(ref))[0]
+        j = j[j != ri]
+        out[j] = self._lifts(np.minimum(j, ri), np.maximum(j, ri), multi) < lift_th
         return out
 
     def _subject_banned(self, tag, refs):
@@ -437,10 +298,6 @@ class TagVeto:
         """Map tags onto this table's vocabulary once, -1 where absent."""
         np = self._np
         return np.array([self.index.get(t, -1) for t in tags], dtype=np.int64)
-
-    def bridge_for(self, a, b):
-        """The tag naming this pair's situation, if the data has one."""
-        return self.bridges.get(frozenset((a, b)))
 
     # --- prompt level -----------------------------------------------------
 
@@ -541,10 +398,9 @@ def _table_cell(row, veto):
             row.ref,
             "-" if row.lift is None else "%.3f" % row.lift,
             "VETOED",
-            veto.bridge_for(row.tag, row.ref) or "-",
         )
     verdict = "kept" if row.tag in veto.index else "kept (OOV)"
-    return (row.tag, "-", "-", verdict, "-")
+    return (row.tag, "-", "-", verdict)
 
 
 def _format_table(rows, veto, lift_th):
@@ -563,7 +419,7 @@ def _format_table(rows, veto, lift_th):
             kept, min(max(0, _TABLE_MAX_ROWS - len(vetoed)), len(kept))
         )
 
-    header = ("tag", "vs", "lift", "verdict", "bridge")
+    header = ("tag", "vs", "lift", "verdict")
     widths = [
         max(len(row[col]) for row in [header] + cells) for col in range(len(header))
     ]
@@ -576,8 +432,5 @@ def _format_table(rows, veto, lift_th):
 
     lines = [fmt(header), "|%s|" % "|".join("-" * (w + 2) for w in widths)]
     lines += [fmt(c) for c in cells]
-    lines.append(
-        "(veto: solo guard, subject tags, then lift < %.2f; bridge = "
-        "the tag naming the overlap, informational only)" % lift_th
-    )
+    lines.append("(veto: solo guard, subject tags, then lift < %.2f)" % lift_th)
     return "\n".join(lines)

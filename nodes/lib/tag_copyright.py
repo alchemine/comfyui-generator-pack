@@ -7,11 +7,10 @@ tags are *general* tags, so neither the vocabulary (which already
 excludes character and copyright tags) nor the category shares can
 stop them.
 
-copyright_v1.npz measures the leak directly: for every vocabulary tag,
+The statistics file (artifact.STATS) measures the leak directly: for every vocabulary tag,
 the share of its posts carrying the tag's single most frequent
 character tag, and the same over copyright tags ("original" excluded).
-crescent hat ornament sits near 1 on both; holding book near 0. Built
-by playground/tag-conflict-filter/precompute_copyright.py.
+crescent hat ornament sits near 1 on both; holding book near 0.
 
 The mask removes candidates only. Signature tags the prompt itself
 carries are references, never candidates, so asking for a character by
@@ -27,11 +26,6 @@ try:
     from . import artifact
 except ImportError:  # flat import (playground scripts put nodes/lib on sys.path)
     import artifact
-
-_PATH = artifact.resource("copyright_v1.npz")
-# not committed (370KB); fetched from the data release on first use
-_URL = artifact.url_for("data-v2.1.0", "copyright_v1.npz")
-_SHA256 = "f3e568e9ad88b490e1e3c22263c398f6521a5ebf117e2d0821cc2948f7a7fe5c"
 
 # A tag is a signature only when both halves of the evidence agree: the
 # share says the owner dominates the tag, the lift says that is not
@@ -49,18 +43,16 @@ COPY_LIFT = 8.0  # geta/no headwear x6 stay; mob cap x9, umamusume x66 go
 class Copyright:
     """Boolean mask over the caller's vocabulary: True = signature tag."""
 
-    def __init__(self, vocab, path=_PATH):
+    def __init__(self, vocab):
         import numpy as np
 
-        if path == _PATH:
-            artifact.ensure(path, _URL, _SHA256, "Copyright", "2MB")
-        data = np.load(path, allow_pickle=False)
+        data = artifact.stats("Copyright")
         sig = (
-            (data["char_score"].astype(np.float64) >= CHAR_SHARE)
-            & (data["char_lift"].astype(np.float64) >= CHAR_LIFT)
+            (data["copyright_char_score"].astype(np.float64) >= CHAR_SHARE)
+            & (data["copyright_char_lift"].astype(np.float64) >= CHAR_LIFT)
         ) | (
-            (data["copy_score"].astype(np.float64) >= COPY_SHARE)
-            & (data["copy_lift"].astype(np.float64) >= COPY_LIFT)
+            (data["copyright_copy_score"].astype(np.float64) >= COPY_SHARE)
+            & (data["copyright_copy_lift"].astype(np.float64) >= COPY_LIFT)
         )
         table = {str(t): bool(s) for t, s in zip(data["tags"], sig)}
         extra = _extra_tags()

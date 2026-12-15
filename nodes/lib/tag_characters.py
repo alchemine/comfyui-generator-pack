@@ -1,13 +1,12 @@
 """Which tags name a character.
 
-resources/characters_v1.txt is the pool CharacterTagsGenerator draws
-from: one row per Danbooru character tag with at least 100 posts in
-danbooru-2026-clean-metadata (to 2025-09): name (spaced), posts, the
-year of its first post, and its sex -- the one of 1girl, 1boy, 1other
+The statistics file (artifact.STATS) holds the pool
+CharacterTagsGenerator draws from: every Danbooru character tag with at
+least 100 posts in the 2026 dump: name, posts, the year of its first
+post, and its sex -- the one of 1girl, 1boy, 1other
 found on the most solo posts with it, other on a tie or none, and other
 again when it sits on no_humans posts at twice the average rate or
-more (pikachu, kirby, gundams). Built by
-playground/tag-conflict-filter/precompute_characters.py.
+more (pikachu, kirby, gundams).
 
 resources/danbooru-tags.txt (name, category, posts, aliases) names
 every character tag, however few its posts, and is what ClassifyTags
@@ -23,12 +22,8 @@ try:
 except ImportError:  # flat import (playground scripts put nodes/lib on sys.path)
     import artifact
 
-_PATH = artifact.resource("characters_v1.txt")
-# not committed (560KB); fetched from the data release on first use
-_URL = artifact.url_for("data-v5.1.0", "characters_v1.txt")
-_SHA256 = "ef76c8e7588102120ed120d0576920150ca1d986b20e7743641c51d869bd6691"
-
 Character = namedtuple("Character", "name posts first_year sex")
+_SEXES = ("girl", "boy", "other")  # the codes of character_sex
 
 # Danbooru's category codes in the dump
 _GENERAL = "0"
@@ -40,10 +35,16 @@ _QUALIFIER_RE = re.compile(r"(_\([^()]*\))+$")
 @artifact.lazy
 def load_characters():
     """Every character row, most posts first, or False if the file is missing."""
-    artifact.ensure(_PATH, _URL, _SHA256, "CharacterTagsGenerator", "560KB")
-    with open(_PATH, encoding="utf-8") as f:
-        rows = (line.rstrip("\n").split("\t") for line in f)
-        return [Character(n, int(p), int(y), s) for n, p, y, s in rows]
+    data = artifact.stats("CharacterTagsGenerator")
+    return [
+        Character(str(n).replace("_", " "), int(p), int(y), _SEXES[s])
+        for n, p, y, s in zip(
+            data["character_names"],
+            data["character_posts"],
+            data["character_first_year"],
+            data["character_sex"],
+        )
+    ]
 
 
 @artifact.lazy

@@ -102,12 +102,12 @@ says what a weight a tag already has becomes: `replace` swaps it, keeping its si
 `translate` is the one thing that leaves the machine: it sends the text to Google Translate through `googletrans`.
 Everything else runs offline.
 
-The character list is built from danbooru-2026-clean-metadata, which runs to 2025-09.
+Every statistics table, the character list included, is built from danbooru-2026-clean-metadata (9.23M posts, to 2025-10).
 
 
 Nothing ships in the repository. Every table, label file and list downloads into `resources/` the first time a
-node needs it, each pinned by sha256: the small files as one archive, the statistics tables (up to 100MB)
-separately, so a workflow that only groups tags never pulls what the sampler needs. A file already on disk is
+node needs it, each pinned by sha256: the small files as one archive, the statistics as one file (188MB), so a
+workflow that only groups tags never pulls what the sampler needs. A file already on disk is
 never re-fetched, so an edited `solo_conflict.txt`, `copyright_blacklist.txt` or `wildcards.yaml` stays yours.
 
 ## License
