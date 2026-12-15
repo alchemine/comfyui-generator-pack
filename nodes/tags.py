@@ -23,8 +23,6 @@ except ImportError:  # only TagsExtractor's translate widget needs it
 from .lib import artifact
 from .lib.utils import get_logger, exception_handler, standardize_prompt
 from .lib.tag_guard import (
-    filter_generated,
-    CATEGORY_NAMES,
     CATEGORY_GROUPS,
     BUCKETS,
     bucket_of,
@@ -771,10 +769,10 @@ class TagsConflictFilter(BasePrompt):
     samples under, so it drops exactly what the generator could not have
     drawn: a tag needing a second person in a one-person prompt, a tag the
     subject tags rule out together, and a tag vetoed against a reference
-    tag -- their co-occurrence lift (observed / expected) on 4.8M Danbooru
-    solo posts below lift_threshold. Once the references put two or more characters in the
-    picture (2girls, hug, yuri, ...), pairs are judged on all 8.1M posts
-    instead. Character-count/gender tags are only ever compared with each
+    tag -- their co-occurrence lift (observed / expected) on the solo posts
+    of the 2026 Danbooru dump below lift_threshold. Once the references put
+    two or more characters in the picture (2girls, hug, yuri, ...), pairs
+    are judged on all 9.23M posts instead. Character-count/gender tags are only ever compared with each
     other.
     Fixed tags are assumed consistent and always kept; surviving generated
     tags immediately become references, so two mutually contradictory
@@ -782,9 +780,6 @@ class TagsConflictFilter(BasePrompt):
 
     lift_threshold is the filter's only tuned parameter. The default 0.5
     vetoes pairs seen together under half as often as chance.
-
-    Falls back to static category rules (tag_data.py) when the veto
-    artifact (tag_veto.npz) is missing.
 
     Examples:
         Input: text="bikini, waterfall, pond, dress, day, night", fixed_tags="bikini, waterfall, day"
@@ -818,24 +813,12 @@ class TagsConflictFilter(BasePrompt):
         fixed_tags: str = "",
     ) -> tuple[str, str]:
         """Remove tags contradicting fixed tags from a prompt."""
-        if veto_available():
-            processed_text, filtered_tags = filter_by_veto(
-                text,
-                fixed_prompt=fixed_tags,
-                lift_th=lift_threshold,
-            )
-        else:
+        if not veto_available():
             logger.warning(
-                "[TagsConflictFilter] tag_veto.npz not found; "
-                "falling back to static category rules"
+                "[TagsConflictFilter] statistics file not found; passing through"
             )
-            processed_text, filtered_tags = filter_generated(
-                text,
-                locked_prompt=fixed_tags,
-                modes=dict.fromkeys(CATEGORY_NAMES, "auto"),
-                clothes_strict=False,
-            )
-        return (processed_text, filtered_tags)
+            return (text, "")
+        return filter_by_veto(text, fixed_prompt=fixed_tags, lift_th=lift_threshold)
 
     @classmethod
     def IS_CHANGED(
@@ -1620,8 +1603,8 @@ def _subject_tags(sexes):
 class CharacterTagsGenerator(BasePrompt):
     """Draw Danbooru character tags.
 
-    The pool is resources/characters_v1.txt (see tag_characters): every
-    character with at least 100 posts up to 2025-09, with its post
+    The pool comes from the statistics file (see tag_characters): every
+    character with at least 100 posts up to 2025-10, with its post
     count, the year of its first post and its sex. The widgets narrow
     the pool, and n characters are drawn from what is left, uniformly and
     without repeats; the seed makes the draw reproducible.

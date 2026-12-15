@@ -7,8 +7,7 @@ import numpy as np
 import pytest
 
 PACK_DIR = Path(__file__).resolve().parents[3]
-DATA = PACK_DIR / "resources" / "copyright_v1.npz"
-VOCAB = PACK_DIR / "resources" / "suggest_v1.1.npz"
+DATA = PACK_DIR / "resources" / "danbooru2026_v1.npz"
 
 
 @pytest.fixture(scope="module")
@@ -32,7 +31,7 @@ def tag_copyright(pack):
 @pytest.fixture(scope="module")
 def posts():
     data = np.load(DATA)
-    return dict(zip((str(t) for t in data["tags"]), data["n_posts"].tolist()))
+    return dict(zip((str(t) for t in data["tags"]), data["counts_e"].tolist()))
 
 
 @pytest.mark.parametrize(
@@ -48,10 +47,11 @@ def test_emoticon_has_posts(posts, tag):
 
 
 def test_plugsuit_is_masked(tag_copyright):
-    vocab = [str(t) for t in np.load(VOCAB)["tags"]]
-    mask = tag_copyright.Copyright(vocab, path=str(DATA)).mask
+    vocab = [str(t) for t in np.load(DATA)["tags"]]
+    mask = tag_copyright.Copyright(vocab).mask
     assert mask[vocab.index("plugsuit_(evangelion)")]
 
 
-def test_code_pins_the_local_data(tag_copyright):
-    assert hashlib.sha256(DATA.read_bytes()).hexdigest() == tag_copyright._SHA256
+def test_code_pins_the_local_data(pack):
+    artifact = sys.modules["comfyui_generator_pack.nodes.lib.artifact"]
+    assert hashlib.sha256(DATA.read_bytes()).hexdigest() == artifact.STATS_SHA256

@@ -14,7 +14,9 @@ def test_unanchored_categories_are_real_categories(engine, suggest_module):
 
 @pytest.mark.parametrize(
     "category,tags",
-    [("expressions", ("smile", "blush")), ("framing", ("upper body",))],
+    # tags kitchen does not pull on the 2026 statistics (blush became a stored
+    # neighbour of 1girl when every drawn category got its own floor of 24)
+    [("expressions", ("smile", "open mouth")), ("framing", ("pov", "bokeh"))],
 )
 def test_unattracted_common_tags_become_candidates(greedy, trace, category, tags):
     # precondition: the prompt does not pull these tags at all
