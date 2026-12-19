@@ -570,8 +570,18 @@ class ProcessTags(BasePrompt):
 
         filtered_tags_list = []
 
+        # The filters recognise fixed tags by spelling, so the fixed tags
+        # get the same underscores replaced; the output gets them back as
+        # written -- "hcr_generator" is a trigger word, not a tag to respell.
+        written = {}
         if replace_underscores:
+            written = {
+                t.replace("_", " ").strip(): t.strip()
+                for t in re.split(r"BREAK|,", fixed_tags)
+                if "_" in t
+            }
             text = ReplaceUnderscores.execute(text=text)[0]
+            fixed_tags = ReplaceUnderscores.execute(text=fixed_tags)[0]
 
         if filter_tags:
             text, cur_filtered_tags = FilterTags.execute(
@@ -597,6 +607,12 @@ class ProcessTags(BasePrompt):
         for i, sep in enumerate(separators):
             if i + 1 < len(groups):
                 text += sep + groups[i + 1]
+
+        if written:
+            text = "".join(
+                p.replace(p.strip(), written[p.strip()]) if p.strip() in written else p
+                for p in re.split(r"(BREAK|,)", text)
+            )
 
         return (text, filtered_tags_list)
 
@@ -1024,7 +1040,9 @@ class TagsGenerator(BasePrompt):
     The generated tags then go through the ProcessTags pipeline --
     replace_underscores, filter_tags, filter_subtags, each switchable.
     It runs over the whole prompt with `text` as the fixed tags, so the
-    input is never filtered and only the generated tags are at risk. n
+    input is never filtered and only the generated tags are at risk; the
+    input also keeps its own spelling, so a trigger word like
+    "hcr_generator" keeps its underscore. n
     counts what survives: post-processing can drop a pick (a blacklist hit,
     or a tag the prompt already implies, like "dog" once "white dog" is
     there), so the sampler is asked again for as many as went missing.
@@ -1260,7 +1278,9 @@ class TagsGenerator(BasePrompt):
                 "BOOLEAN",
                 {
                     "default": True,
-                    "tooltip": "Write tags as 'blue eyes' rather than 'blue_eyes'.",
+                    "tooltip": "Write the added tags as 'blue eyes' rather than "
+                    "'blue_eyes'. The input keeps its own spelling, so a "
+                    "trigger word like 'hcr_generator' stays as written.",
                 },
             ),
             "filter_tags": (
